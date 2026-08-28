@@ -20,11 +20,16 @@ running process changes. Generate a fresh acceptance packet for every cutover.
 ## Build and stage without touching live
 
 ```bash
+candidate="$PWD/dist/candidates/release-$(date -u +%Y%m%dT%H%M%SZ)/Core.app"
+CORE_ISLAND_SIGNING_MODE=distribution \
+CORE_ISLAND_APP_DIR="$candidate" \
 ./scripts/build-app.sh
+./scripts/package-beta.sh --app "$candidate"
 ```
 
-If Core is running from `dist/Core.app`, the build is placed in
-`dist/candidates/<release-id>/Core.app`. The script refuses an explicit
+Distribution mode requires a `Developer ID Application` identity. The package
+step requires the exact candidate path and refuses an implicit `dist/Core.app`,
+preventing a stale bundle from being archived. The script refuses an explicit
 output path if any Core process is executing from it.
 
 Preserve an exact rollback bundle before requesting cutover. Its signature and

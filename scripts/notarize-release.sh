@@ -49,4 +49,4 @@ fi
 xcrun stapler staple "$APP_PATH"
 xcrun stapler validate "$APP_PATH"
 spctl --assess --type execute --verbose=4 "$APP_PATH"
-"$ROOT/scripts/package-beta.sh" "$APP_PATH"
+"$ROOT/scripts/package-beta.sh" --app "$APP_PATH"

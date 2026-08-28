@@ -125,17 +125,38 @@ cat > "$CONTENTS/Resources/build-identity.json" <<JSON
 }
 JSON
 
+SIGNING_MODE="${CORE_ISLAND_SIGNING_MODE:-development}"
 SIGNING_IDENTITY="${CORE_ISLAND_SIGNING_IDENTITY:-}"
+
+case "$SIGNING_MODE" in
+  development|distribution) ;;
+  *)
+    printf 'Invalid CORE_ISLAND_SIGNING_MODE: %s (expected development or distribution)\n' "$SIGNING_MODE" >&2
+    exit 1
+    ;;
+esac
+
 if [[ -z "$SIGNING_IDENTITY" ]]; then
-  SIGNING_IDENTITY="$({ security find-identity -v -p codesigning 2>/dev/null || true; } \
-    | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' \
-    | head -n 1)"
+  if [[ "$SIGNING_MODE" == distribution ]]; then
+    SIGNING_IDENTITY="$({ security find-identity -v -p codesigning 2>/dev/null || true; } \
+      | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' \
+      | head -n 1)"
+  else
+    SIGNING_IDENTITY="$({ security find-identity -v -p codesigning 2>/dev/null || true; } \
+      | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' \
+      | head -n 1)"
+  fi
 fi
 
 if [[ -z "$SIGNING_IDENTITY" ]]; then
+  printf 'No %s signing identity is available.\n' "$SIGNING_MODE" >&2
   printf '%s\n' \
-    'No Apple Development signing identity is available.' \
     'Set CORE_ISLAND_SIGNING_IDENTITY explicitly; ad-hoc signing is intentionally disabled because it invalidates persistent microphone and speech permissions.' >&2
+  exit 1
+fi
+
+if [[ "$SIGNING_MODE" == distribution && "$SIGNING_IDENTITY" != Developer\ ID\ Application:* ]]; then
+  printf 'Distribution builds require a Developer ID Application identity, received: %s\n' "$SIGNING_IDENTITY" >&2
   exit 1
 fi
 

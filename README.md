@@ -86,6 +86,21 @@ and projects a clicked state onto the real island. It is also available from
 ./scripts/build-app.sh
 ```
 
+Local development builds select an Apple Development identity by default. A
+distribution candidate must opt into the release contract explicitly:
+
+```bash
+candidate="$PWD/dist/candidates/release-$(date -u +%Y%m%dT%H%M%SZ)/Core.app"
+CORE_ISLAND_SIGNING_MODE=distribution \
+CORE_ISLAND_APP_DIR="$candidate" \
+./scripts/build-app.sh
+./scripts/package-beta.sh --app "$candidate"
+```
+
+Distribution mode fails closed unless the selected certificate is a
+`Developer ID Application` identity. Packaging also requires an exact app path
+so it cannot silently archive a stale `dist/Core.app`.
+
 When the declared live app is not running, the default output remains
 `dist/Core.app`. When it is running, the script refuses to overwrite
 that bundle and instead prints the path to an isolated signed candidate under

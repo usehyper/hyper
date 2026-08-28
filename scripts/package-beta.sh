@@ -2,8 +2,46 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_PATH="${1:-$ROOT/dist/Core.app}"
+APP_PATH=""
 OUTPUT_DIR="${CORE_ISLAND_RELEASE_DIR:-$ROOT/dist/releases}"
+
+usage() {
+  printf 'Usage: %s --app /exact/path/to/Core.app\n' "$0" >&2
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --app)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      APP_PATH="$2"
+      shift 2
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    --*)
+      printf 'Unknown option: %s\n' "$1" >&2
+      usage
+      exit 2
+      ;;
+    *)
+      if [[ -n "$APP_PATH" ]]; then
+        printf 'Only one app bundle may be packaged.\n' >&2
+        usage
+        exit 2
+      fi
+      APP_PATH="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$APP_PATH" ]]; then
+  printf '%s\n' 'An exact app bundle is required; refusing to package an implicit or stale dist/Core.app.' >&2
+  usage
+  exit 2
+fi
 
 if [[ ! -d "$APP_PATH" ]]; then
   printf 'Missing app bundle: %s\n' "$APP_PATH" >&2
