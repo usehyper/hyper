@@ -1,0 +1,31 @@
+# SwiftPM and Xcode products
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+
+# Release and local verification output
+dist/
+.artifacts/
+*.dSYM/
+*.xcarchive/
+*.zip
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.p8
+*.pem
+*.key
+*.mobileprovision
+
+# Editor and OS state
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+*.log
