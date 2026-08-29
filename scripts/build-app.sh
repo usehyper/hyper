@@ -62,6 +62,7 @@ swift build -c release
 rm -rf "$APP_DIR"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp "$ROOT/.build/release/CoreIsland" "$CONTENTS/MacOS/CoreIsland"
+"$ROOT/scripts/generate-app-icon.sh" "$CONTENTS/Resources/Core.icns"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -73,6 +74,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.hyper.core-island</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Core</string>
+  <key>CFBundleIconFile</key><string>Core.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$RELEASE_VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
