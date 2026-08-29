@@ -1,0 +1,10 @@
+{
+  "id": "browser",
+  "label": "Web Browser",
+  "shortLabel": "WEB",
+  "program": "firefox",
+  "arguments": [],
+  "order": 20,
+  "memoryHigh": "6G",
+  "tasksMax": 768
+}

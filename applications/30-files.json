@@ -1,0 +1,11 @@
+{
+  "id": "files",
+  "label": "Files",
+  "shortLabel": "FILES",
+  "program": "thunar",
+  "waylandAppId": "thunar",
+  "arguments": [],
+  "order": 30,
+  "memoryHigh": "2G",
+  "tasksMax": 256
+}

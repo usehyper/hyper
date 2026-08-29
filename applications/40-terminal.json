@@ -1,0 +1,11 @@
+{
+  "id": "terminal",
+  "label": "Terminal",
+  "shortLabel": "TERM",
+  "program": "qterminal",
+  "waylandAppId": "qterminal",
+  "arguments": [],
+  "order": 40,
+  "memoryHigh": "2G",
+  "tasksMax": 256
+}

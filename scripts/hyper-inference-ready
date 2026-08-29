@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+/usr/lib/hyper-shell/hyper-model-provision --check-only >/dev/null
+
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+  exit 0
+fi
+
+available_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+((available_kib >= 25165824))

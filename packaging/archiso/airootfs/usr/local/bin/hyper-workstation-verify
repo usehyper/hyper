@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+failures=0
+warnings=0
+pass() { printf 'PASS  %s\n' "$*"; }
+fail() { printf 'FAIL  %s\n' "$*"; failures=$((failures + 1)); }
+warn() { printf 'WARN  %s\n' "$*"; warnings=$((warnings + 1)); }
+check_command() { command -v "$1" >/dev/null && pass "$1 installed" || fail "$1 missing"; }
+check_unit() { systemctl is-enabled --quiet "$1" && pass "$1 enabled" || fail "$1 not enabled"; }
+
+printf 'Hyper Workstation acceptance preflight\n\n'
+check_command hyper-compositor
+check_command hyper-shell
+check_command llama-server
+check_command hyper-model-provision
+check_command hyper-system-snapshot
+check_command sunshine
+[[ -f /usr/share/wayland-sessions/hyper-shell.desktop ]] && pass 'Hyper SDDM session installed' || fail 'Hyper SDDM session missing'
+[[ -x /usr/lib/hyper-shell/start-session ]] && pass 'guarded session launcher installed' || fail 'guarded session launcher missing'
+check_unit sshd.service
+check_unit NetworkManager.service
+check_unit sddm.service
+check_unit hyper-hardware-init.service
+check_unit hyper-inference.service
+systemctl --global is-enabled --quiet app-dev.lizardbyte.app.Sunshine.service \
+  && pass 'Sunshine user service globally enabled' \
+  || fail 'Sunshine user service is not globally enabled'
+
+if [[ $(findmnt -nro FSTYPE / 2>/dev/null) == btrfs ]] &&
+    findmnt -nro OPTIONS / 2>/dev/null | grep -q 'subvol=/@'; then
+  pass 'Btrfs root subvolume supports boot rollback snapshots'
+else
+  fail 'Btrfs root subvolume @ is not active'
+fi
+[[ -r /usr/share/libalpm/hooks/10-hyper-pre-transaction-snapshot.hook ]] \
+  && pass 'Pre-transaction rollback hook installed' \
+  || fail 'Pre-transaction rollback hook missing'
+
+if [[ -s /opt/hyper/repository/hyper-signing-key.gpg ]]; then
+  signing_fingerprint=$(gpg --batch --show-keys --with-colons \
+    /opt/hyper/repository/hyper-signing-key.gpg 2>/dev/null \
+    | awk -F: '$1 == "fpr" { print $10; exit }')
+  pacman-key --list-keys "$signing_fingerprint" >/dev/null 2>&1 \
+    && pass 'Hyper repository signing key enrolled' \
+    || fail 'Hyper repository signing key is not enrolled'
+  hyper_repo_count=$(grep -c '^\[hyper-local\]$' /etc/pacman.conf || true)
+  if [[ $hyper_repo_count == 1 ]] &&
+      grep -A2 '^\[hyper-local\]$' /etc/pacman.conf | grep -q 'SigLevel = Required'; then
+    pass 'Hyper package repository is unique and signatures are mandatory'
+  else
+    fail 'Hyper package repository must occur exactly once and require signatures'
+  fi
+else
+  warn 'Development image uses an unsigned local Hyper repository'
+fi
+
+boot_options=$(findmnt -nro OPTIONS /boot 2>/dev/null || true)
+if [[ $boot_options == *umask=0077* ]] ||
+    [[ $boot_options == *fmask=0077* && $boot_options == *dmask=0077* ]]; then
+  pass 'EFI system partition protects the systemd-boot random seed'
+else
+  fail 'EFI system partition permissions expose boot secrets; expected umask=0077'
+fi
+
+if nvidia-smi >/dev/null 2>&1; then
+  gpu=$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader | head -1)
+  pass "NVIDIA GPU available: ${gpu}"
+else
+  fail 'nvidia-smi cannot access the GPU'
+fi
+
+if [[ -r /sys/module/nvidia_drm/parameters/modeset ]] && grep -qi '^Y' /sys/module/nvidia_drm/parameters/modeset; then
+  pass 'nvidia_drm modeset enabled'
+else
+  fail 'nvidia_drm modeset not enabled'
+fi
+[[ -f /usr/lib/ggml/libggml-cuda.so ]] && pass 'GGML CUDA backend available' || fail 'GGML CUDA backend missing'
+ldd /usr/bin/hyper-compositor 2>/dev/null | grep -q 'not found' && fail 'Hyper compositor has unresolved libraries' || pass 'Hyper compositor libraries resolve'
+ldd /usr/bin/hyper-shell 2>/dev/null | grep -q 'not found' && fail 'Hyper shell has unresolved libraries' || pass 'Hyper shell libraries resolve'
+
+if hyper-model-provision --check-only >/dev/null 2>&1; then
+  pass 'Qwen3.8 27B model and MTP draft verified'
+  if systemctl is-active --quiet hyper-inference.service; then
+    pass 'Hyper inference service active'
+    curl --fail --silent --max-time 3 http://127.0.0.1:8080/health >/dev/null \
+      && pass 'Hyper inference health endpoint ready' \
+      || warn 'Hyper inference process is still loading or unhealthy'
+  else
+    warn 'Hyper inference service inactive; GPU or 24 GiB available RAM is required'
+  fi
+else
+  warn 'Qwen3.8 27B model bundle is not provisioned or failed checksum verification'
+fi
+
+printf '\nResult: %d failure(s), %d warning(s)\n' "$failures" "$warnings"
+((failures == 0))

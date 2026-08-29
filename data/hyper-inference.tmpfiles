@@ -1,0 +1,3 @@
+d /var/lib/hyper 0750 hyper-inference hyper-inference -
+d /var/lib/hyper/models 0750 hyper-inference hyper-inference -
+d /var/log/hyper 0750 hyper-inference hyper-inference -

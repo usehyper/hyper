@@ -1,0 +1,12 @@
+[Unit]
+Description=Hyper GPU environment initialization
+After=systemd-udev-settle.service
+Before=display-manager.service hyper-inference.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/hyper-shell/hyper-hardware-init
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+{
+  "id": "ai",
+  "label": "Hyper AI",
+  "shortLabel": "AI",
+  "program": "firefox",
+  "arguments": ["http://127.0.0.1:8080"],
+  "order": 10,
+  "memoryHigh": "6G",
+  "tasksMax": 768
+}

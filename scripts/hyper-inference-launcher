@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+set -a
+source /usr/lib/hyper-shell/inference.env
+[[ -r /etc/hyper/inference.env ]] && source /etc/hyper/inference.env
+set +a
+
+server=${HYPER_LLAMA_SERVER:-/usr/bin/llama-server}
+gpu_layers=0
+
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+  gpu_layers=${HYPER_GPU_LAYERS:-999}
+fi
+
+args=(
+  --model "$HYPER_MODEL"
+  --alias "$HYPER_MODEL_ALIAS"
+  --host "$HYPER_INFERENCE_HOST"
+  --port "$HYPER_INFERENCE_PORT"
+  --ctx-size "$HYPER_CONTEXT_SIZE"
+  --parallel "$HYPER_PARALLEL"
+  --threads "${HYPER_THREADS:-$(nproc)}"
+  --n-gpu-layers "$gpu_layers"
+  --batch-size "${HYPER_BATCH_SIZE:-2048}"
+  --ubatch-size "${HYPER_UBATCH_SIZE:-512}"
+  --cache-type-k "${HYPER_CACHE_TYPE_K:-q4_0}"
+  --cache-type-v "${HYPER_CACHE_TYPE_V:-q4_0}"
+  --flash-attn "${HYPER_FLASH_ATTN:-on}"
+  --reasoning "${HYPER_REASONING:-off}"
+  --reasoning-budget "${HYPER_REASONING_BUDGET:-0}"
+  --cont-batching
+  --metrics
+  --cache-prompt
+  --jinja
+)
+
+if [[ -n ${HYPER_DRAFT_MODEL:-} && -f $HYPER_DRAFT_MODEL && $gpu_layers != 0 ]]; then
+  args+=(
+    --spec-type "${HYPER_SPEC_TYPE:-draft-mtp}"
+    --spec-draft-model "$HYPER_DRAFT_MODEL"
+    --spec-draft-n-max "${HYPER_SPEC_DRAFT_N_MAX:-4}"
+    --spec-draft-ngl "$gpu_layers"
+    --spec-draft-type-k "${HYPER_CACHE_TYPE_K:-q4_0}"
+    --spec-draft-type-v "${HYPER_CACHE_TYPE_V:-q4_0}"
+  )
+fi
+
+export LD_LIBRARY_PATH="/usr/lib/ggml${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+exec "$server" "${args[@]}"

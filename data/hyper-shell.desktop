@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Hyper Shell
+Comment=Hyper workstation Wayland environment
+Exec=/usr/lib/hyper-shell/start-session
+TryExec=/usr/bin/hyper-compositor
+Type=Application
+DesktopNames=HyperShell
+Keywords=wayland;compositor;workstation;

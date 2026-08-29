@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+root_mount=/
+boot_mount=/boot
+keep=3
+label=manual
+
+while (($#)); do
+  case "$1" in
+    --create) label=${2:-manual}; shift 2 ;;
+    --root) root_mount=${2:?}; shift 2 ;;
+    --boot) boot_mount=${2:?}; shift 2 ;;
+    --keep) keep=${2:?}; shift 2 ;;
+    --help)
+      printf 'Usage: hyper-system-snapshot --create LABEL [--keep N] [--root PATH --boot PATH]\n'
+      exit 0
+      ;;
+    *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+[[ $EUID -eq 0 ]] || { printf 'Run as root.\n' >&2; exit 1; }
+[[ $root_mount == /* && $boot_mount == /* ]] || { printf 'Mount paths must be absolute.\n' >&2; exit 1; }
+[[ $keep =~ ^[1-9][0-9]*$ && $keep -le 20 ]] || { printf 'Snapshot retention must be between 1 and 20.\n' >&2; exit 1; }
+label=${label//[^a-zA-Z0-9._-]/-}
+label=${label:0:32}
+[[ -n $label ]] || label=manual
+if [[ $(findmnt -nro FSTYPE "$root_mount") != btrfs ]]; then
+  if [[ $root_mount == / ]]; then
+    printf 'Skipping rollback snapshot on legacy non-Btrfs root.\n' >&2
+    exit 0
+  fi
+  printf 'Hyper rollback requires a Btrfs root filesystem.\n' >&2
+  exit 1
+fi
+[[ -f $boot_mount/vmlinuz-linux && -f $boot_mount/initramfs-linux.img ]] || {
+  printf 'Kernel and initramfs are missing from %s.\n' "$boot_mount" >&2
+  exit 1
+}
+
+exec 9>/run/hyper-system-snapshot.lock
+flock 9
+source_device=$(findmnt -nro SOURCE "$root_mount")
+source_device=${source_device%%\[*}
+root_uuid=$(blkid -s UUID -o value "$source_device")
+[[ -n $root_uuid ]] || { printf 'Unable to resolve root filesystem UUID.\n' >&2; exit 1; }
+
+timestamp=$(date -u +%Y%m%dT%H%M%S.%NZ)
+id="${timestamp}-${label}"
+top_level=$(mktemp -d /run/hyper-btrfs.XXXXXX)
+cleanup() {
+  mountpoint -q "$top_level" && umount "$top_level" || true
+  rmdir "$top_level" 2>/dev/null || true
+}
+trap cleanup EXIT
+mount -o subvolid=5 "$source_device" "$top_level"
+[[ -d $top_level/@ && -d $top_level/@snapshots ]] || {
+  printf 'Expected Hyper Btrfs subvolumes are missing.\n' >&2
+  exit 1
+}
+
+snapshot_path="$top_level/@snapshots/$id"
+btrfs subvolume snapshot "$top_level/@" "$snapshot_path" >/dev/null
+boot_snapshot_dir="$boot_mount/hyper-snapshots/$id"
+install -d -m 0700 "$boot_snapshot_dir"
+install -d -m 0700 "$boot_mount/loader/entries"
+install -m 0600 "$boot_mount/vmlinuz-linux" "$boot_snapshot_dir/vmlinuz-linux"
+install -m 0600 "$boot_mount/initramfs-linux.img" "$boot_snapshot_dir/initramfs-linux.img"
+for microcode in amd-ucode.img intel-ucode.img; do
+  [[ -f $boot_mount/$microcode ]] && install -m 0600 "$boot_mount/$microcode" "$boot_snapshot_dir/$microcode"
+done
+
+entry="$boot_mount/loader/entries/hyper-rollback-$id.conf"
+entry_tmp="$entry.tmp"
+{
+  printf 'title Hyper rollback %s (%s)\n' "$timestamp" "$label"
+  printf 'linux /hyper-snapshots/%s/vmlinuz-linux\n' "$id"
+  [[ -f $boot_snapshot_dir/amd-ucode.img ]] && printf 'initrd /hyper-snapshots/%s/amd-ucode.img\n' "$id"
+  [[ -f $boot_snapshot_dir/intel-ucode.img ]] && printf 'initrd /hyper-snapshots/%s/intel-ucode.img\n' "$id"
+  printf 'initrd /hyper-snapshots/%s/initramfs-linux.img\n' "$id"
+  printf 'options root=UUID=%s rw quiet nvidia_drm.modeset=1 rootflags=subvol=@snapshots/%s\n' "$root_uuid" "$id"
+} >"$entry_tmp"
+chmod 0600 "$entry_tmp"
+mv -f "$entry_tmp" "$entry"
+
+mapfile -t snapshots < <(find "$top_level/@snapshots" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+while ((${#snapshots[@]} > keep)); do
+  old=${snapshots[0]}
+  btrfs subvolume delete "$top_level/@snapshots/$old" >/dev/null
+  rm -rf -- "$boot_mount/hyper-snapshots/$old"
+  rm -f -- "$boot_mount/loader/entries/hyper-rollback-$old.conf"
+  snapshots=("${snapshots[@]:1}")
+done
+
+sync -f "$boot_mount"
+printf 'Created rollback snapshot %s and boot entry %s\n' "$id" "$entry"

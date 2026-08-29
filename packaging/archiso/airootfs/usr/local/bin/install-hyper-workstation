@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+info() { printf '\n==> %s\n' "$*"; }
+write_clean_pacman_conf() {
+  local source=$1 destination=$2
+  awk '
+    /^\[(hyper-local|lizardbyte)\]$/ { skipping = 1; next }
+    skipping && /^\[[^]]+\]$/ { skipping = 0 }
+    !skipping { print }
+  ' "$source" > "$destination"
+}
+
+disk=''
+hostname='hyper-workstation'
+username='hyper'
+
+while (($#)); do
+  case "$1" in
+    --disk) disk=${2:-}; shift 2 ;;
+    --hostname) hostname=${2:-}; shift 2 ;;
+    --user) username=${2:-}; shift 2 ;;
+    --help)
+      printf 'Usage: sudo install-hyper-workstation --disk /dev/DEVICE [--hostname NAME] [--user NAME]\n'
+      exit 0
+      ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+done
+
+[[ $EUID -eq 0 ]] || die 'Run this installer as root.'
+[[ -n $disk ]] || die 'A whole target disk is required with --disk.'
+[[ -b $disk ]] || die "Not a block device: ${disk}"
+[[ -d /sys/firmware/efi ]] || die 'The installer must be booted in UEFI mode.'
+[[ $hostname =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$ ]] || die 'Invalid hostname.'
+[[ $username =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die 'Invalid username.'
+lsblk -nrpo MOUNTPOINT "$disk" | grep -q '[^[:space:]]' && die 'The target disk has mounted filesystems.'
+[[ $(blockdev --getsize64 "$disk") -ge 68719476736 ]] || die 'Target disk must be at least 64 GiB.'
+[[ -f /opt/hyper/packages.target ]] || die 'Installer package manifest is missing.'
+
+printf 'This permanently erases %s. Type exactly: ERASE %s\n> ' "$disk" "$disk"
+read -r confirmation
+[[ $confirmation == "ERASE ${disk}" ]] || die 'Confirmation did not match; nothing changed.'
+
+read -rsp "Password for ${username}: " password; printf '\n'
+[[ ${#password} -ge 10 ]] || die 'Password must be at least 10 characters.'
+read -rsp 'Repeat password: ' password_again; printf '\n'
+[[ $password == "$password_again" ]] || die 'Passwords did not match.'
+password_hash=$(openssl passwd -6 -stdin <<<"$password")
+unset password password_again
+
+if [[ $disk =~ (nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$ ]]; then separator=p; else separator=''; fi
+esp="${disk}${separator}1"
+root="${disk}${separator}2"
+
+cleanup() { umount -R /mnt 2>/dev/null || true; }
+trap cleanup EXIT
+
+info "Partitioning ${disk}"
+wipefs --all --force "$disk"
+sgdisk --zap-all "$disk"
+sgdisk --new=1:0:+1G --typecode=1:ef00 --change-name=1:'EFI System' "$disk"
+sgdisk --new=2:0:0 --typecode=2:8304 --change-name=2:'Hyper Root' "$disk"
+partprobe "$disk"
+udevadm settle
+
+info 'Creating filesystems and rollback subvolumes'
+mkfs.fat -F 32 -n HYPER_EFI "$esp"
+mkfs.btrfs --force -L HYPER_ROOT "$root"
+mount "$root" /mnt
+btrfs subvolume create /mnt/@
+btrfs subvolume create /mnt/@home
+btrfs subvolume create /mnt/@var_log
+btrfs subvolume create /mnt/@snapshots
+umount /mnt
+mount -o subvol=@,compress=zstd,noatime "$root" /mnt
+mount --mkdir -o subvol=@home,compress=zstd,noatime "$root" /mnt/home
+mount --mkdir -o subvol=@var_log,compress=zstd,noatime "$root" /mnt/var/log
+mount --mkdir -o subvol=@snapshots,compress=zstd,noatime "$root" /mnt/.snapshots
+mount --mkdir -o umask=0077 "$esp" /mnt/boot
+
+mapfile -t packages < <(grep -Ev '^[[:space:]]*(#|$)' /opt/hyper/packages.target)
+info 'Installing Arch and Hyper Workstation packages'
+write_clean_pacman_conf /etc/pacman.conf /tmp/hyper-pacman.conf
+hyper_sig_level='Optional TrustAll'
+if [[ -s /opt/hyper/repository/hyper-signing-key.gpg ]]; then
+  info 'Enrolling the Hyper package repository signing key'
+  pacman-key --add /opt/hyper/repository/hyper-signing-key.gpg
+  signing_fingerprint=$(gpg --batch --show-keys --with-colons \
+    /opt/hyper/repository/hyper-signing-key.gpg | awk -F: '$1 == "fpr" { print $10; exit }')
+  [[ $signing_fingerprint =~ ^[A-F0-9]{40}$ ]] || die 'Invalid Hyper repository signing key.'
+  pacman-key --lsign-key "$signing_fingerprint"
+  hyper_sig_level='Required DatabaseOptional'
+fi
+cat >> /tmp/hyper-pacman.conf <<PACMAN
+
+[hyper-local]
+SigLevel = ${hyper_sig_level}
+Server = file:///opt/hyper/repository
+
+[lizardbyte]
+SigLevel = Optional
+Server = https://github.com/LizardByte/pacman-repo/releases/latest/download
+PACMAN
+pacstrap -C /tmp/hyper-pacman.conf -P -K /mnt "${packages[@]}"
+genfstab -U /mnt >> /mnt/etc/fstab
+
+install -d /mnt/opt/hyper/repository
+cp -a /opt/hyper/repository/. /mnt/opt/hyper/repository/
+write_clean_pacman_conf /mnt/etc/pacman.conf /tmp/hyper-target-pacman.conf
+install -m644 /tmp/hyper-target-pacman.conf /mnt/etc/pacman.conf
+cat >> /mnt/etc/pacman.conf <<PACMAN
+
+[hyper-local]
+SigLevel = ${hyper_sig_level}
+Server = file:///opt/hyper/repository
+
+[lizardbyte]
+SigLevel = Optional
+Server = https://github.com/LizardByte/pacman-repo/releases/latest/download
+PACMAN
+if [[ -s /opt/hyper/repository/hyper-signing-key.gpg ]]; then
+  arch-chroot /mnt pacman-key --add /opt/hyper/repository/hyper-signing-key.gpg
+  arch-chroot /mnt pacman-key --lsign-key "$signing_fingerprint"
+fi
+if [[ -f /opt/hyper/models/model.gguf && -f /opt/hyper/models/draft.gguf ]]; then
+  info 'Preseeding the verified Qwen3.8 27B model and MTP draft'
+  install -d /mnt/var/lib/hyper/models
+  cp --reflink=auto --sparse=always /opt/hyper/models/model.gguf /mnt/var/lib/hyper/models/model.gguf
+  cp --reflink=auto --sparse=always /opt/hyper/models/draft.gguf /mnt/var/lib/hyper/models/draft.gguf
+fi
+
+install -Dm755 /usr/local/bin/hyper-workstation-verify /mnt/usr/local/bin/hyper-workstation-verify
+
+info 'Configuring the installed system'
+root_uuid=$(blkid -s UUID -o value "$root")
+[[ -n $root_uuid ]] || die 'Unable to determine the root filesystem UUID.'
+arch-chroot /mnt /bin/bash -s -- "$hostname" "$username" "$password_hash" "$root_uuid" <<'CHROOT'
+set -euo pipefail
+hostname=$1
+username=$2
+password_hash=$3
+root_uuid=$4
+
+ln -sf /usr/share/zoneinfo/America/New_York /etc/localtime
+hwclock --systohc
+sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen
+printf 'LANG=en_US.UTF-8\n' > /etc/locale.conf
+printf '%s\n' "$hostname" > /etc/hostname
+cat > /etc/hosts <<EOF
+127.0.0.1 localhost
+::1 localhost
+127.0.1.1 ${hostname}.localdomain ${hostname}
+EOF
+
+useradd --create-home --groups wheel,input,video,audio --shell /bin/bash "$username"
+usermod --password "$password_hash" "$username"
+printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-wheel
+chmod 0440 /etc/sudoers.d/10-wheel
+
+bootctl install
+cat > /boot/loader/loader.conf <<'EOF'
+default hyper.conf
+timeout 4
+console-mode max
+editor no
+EOF
+cat > /boot/loader/entries/hyper.conf <<EOF
+title Hyper Workstation
+linux /vmlinuz-linux
+initrd /amd-ucode.img
+initrd /intel-ucode.img
+initrd /initramfs-linux.img
+options root=UUID=${root_uuid} rw quiet nvidia_drm.modeset=1 rootflags=subvol=@
+EOF
+
+mkdir -p /etc/sddm.conf.d
+cat > /etc/sddm.conf.d/10-hyper.conf <<'EOF'
+[General]
+DisplayServer=wayland
+EOF
+
+install -d -o sddm -g sddm /var/lib/sddm
+cat > /var/lib/sddm/state.conf <<EOF
+[Last]
+User=${username}
+Session=/usr/share/wayland-sessions/hyper-shell.desktop
+EOF
+chown sddm:sddm /var/lib/sddm/state.conf
+
+systemctl enable NetworkManager.service bluetooth.service sshd.service sddm.service
+systemctl enable hyper-hardware-init.service hyper-inference.service
+systemctl --global enable app-dev.lizardbyte.app.Sunshine.service
+systemctl --global enable hyprpolkitagent.service 2>/dev/null || true
+systemd-sysusers
+systemd-tmpfiles --create
+if [[ -f /var/lib/hyper/models/model.gguf ]]; then
+  /usr/bin/hyper-model-provision --check-only
+  chown -R hyper-inference:hyper-inference /var/lib/hyper/models
+  chmod 0750 /var/lib/hyper/models
+  chmod 0640 /var/lib/hyper/models/*.gguf
+fi
+mkinitcpio -P
+CHROOT
+
+info 'Installation complete'
+printf 'Remove the ISO and reboot. Hyper Shell is preselected; Hyprland remains available for recovery.\n'
+printf 'After login, run: sudo hyper-workstation-verify\n'

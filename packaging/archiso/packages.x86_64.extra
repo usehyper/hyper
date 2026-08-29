@@ -1,0 +1,32 @@
+# Hyper graphical environment
+hyper-shell
+sddm
+hyprland
+xdg-desktop-portal-hyprland
+xdg-desktop-portal-wlr
+xdg-desktop-portal-gtk
+hyprpolkitagent
+qt6-wayland
+xorg-xwayland
+firefox
+qterminal
+thunar
+
+# Workstation platform
+networkmanager
+bluez
+bluez-utils
+upower
+openssh
+pipewire
+pipewire-alsa
+pipewire-pulse
+wireplumber
+
+# RTX 4090 graphics and local inference
+nvidia-open
+nvidia-utils
+cuda
+llama-cpp
+ggml-cuda
+sunshine

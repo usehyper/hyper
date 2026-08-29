@@ -1,0 +1,25 @@
+pkgname=hyper-shell
+pkgver=0.1.0
+pkgrel=6
+pkgdesc='Hyper workstation Wayland compositor and QML system shell'
+arch=('x86_64')
+url='https://hyper.local/hyper-shell'
+license=('LicenseRef-Proprietary')
+depends=('btrfs-progs' 'curl' 'libpulse' 'llama-cpp' 'pciutils' 'qt6-base' 'qt6-declarative' 'qt6-wayland' 'systemd' 'util-linux' 'wlroots0.20' 'xorg-xwayland')
+makedepends=('cmake' 'ninja' 'pkgconf' 'wayland')
+optdepends=('bluez: Bluetooth system broker' 'firefox: browser and local inference interface' 'ggml-cuda: NVIDIA acceleration for local inference' 'hyprland: guarded recovery session' 'hyprpolkitagent: privileged action authentication' 'networkmanager: network system broker' 'nvidia-utils: NVIDIA GPU detection' 'qterminal: default terminal application' 'thunar: default file manager' 'upower: battery and power status' 'xdg-desktop-portal-wlr: wlroots screen sharing portal')
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "${pkgname}-${pkgver}" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=ON
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install build
+}

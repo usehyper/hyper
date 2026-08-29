@@ -1,0 +1,31 @@
+[Unit]
+Description=Hyper native llama.cpp inference service
+Documentation=https://github.com/ggml-org/llama.cpp
+After=network-online.target hyper-hardware-init.service
+Wants=network-online.target
+ConditionPathExists=/var/lib/hyper/models/model.gguf
+
+[Service]
+Type=simple
+User=hyper-inference
+Group=hyper-inference
+ExecCondition=/usr/lib/hyper-shell/hyper-inference-ready
+ExecStart=/usr/lib/hyper-shell/hyper-inference-launcher
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=0
+TimeoutStopSec=30
+Nice=5
+LimitNOFILE=1048576
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hyper /var/log/hyper
+RuntimeDirectory=hyper
+LogsDirectory=hyper
+StandardOutput=append:/var/log/hyper/inference.log
+StandardError=append:/var/log/hyper/inference.log
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+model_name=Qwen3.8-27B-Q3_K_M.gguf
+model_sha=f4f54ae04a67b60a890049b5476579e76bd6d5895f0c391781eeb23dbe499140
+model_size=13301442912
+draft_name=Qwen3.8-27B-MTP-ONLY-Q4_K_M.gguf
+draft_sha=a120e79f1f517ecb2737005d446649b1d3431864330db2086a26f22b49a2be8d
+draft_size=2059049248
+destination=/var/lib/hyper/models
+source_dir=''
+check_only=0
+
+while (($#)); do
+  case "$1" in
+    --destination) destination=${2:?}; shift 2 ;;
+    --source-dir) source_dir=${2:?}; shift 2 ;;
+    --check-only) check_only=1; shift ;;
+    --help)
+      printf 'Usage: hyper-model-provision [--source-dir DIR] [--destination DIR] [--check-only]\n'
+      exit 0
+      ;;
+    *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+verify() {
+  local path=$1 expected_size=$2 expected_sha=$3
+  [[ -f $path ]] || return 1
+  [[ $(stat -c %s "$path") == "$expected_size" ]] || return 1
+  [[ $(sha256sum "$path" | awk '{print $1}') == "$expected_sha" ]]
+}
+
+if verify "$destination/model.gguf" "$model_size" "$model_sha" &&
+    verify "$destination/draft.gguf" "$draft_size" "$draft_sha"; then
+  printf 'Hyper Qwen3.8 27B model and MTP draft are verified.\n'
+  exit 0
+fi
+
+((check_only == 0)) || { printf 'Hyper model bundle is missing or invalid.\n' >&2; exit 1; }
+[[ -n $source_dir ]] || {
+  printf 'This pinned model bundle is provisioned from local artifacts; pass --source-dir DIR.\n' >&2
+  exit 1
+}
+install -d -m 0750 "$destination"
+
+install_artifact() {
+  local canonical=$1 source_name=$2 expected_size=$3 expected_sha=$4 source=''
+  [[ -f $source_dir/$canonical ]] && source=$source_dir/$canonical
+  [[ -z $source && -f $source_dir/$source_name ]] && source=$source_dir/$source_name
+  [[ -n $source ]] || { printf 'Missing %s in %s.\n' "$source_name" "$source_dir" >&2; exit 1; }
+  printf 'Copying %s...\n' "$canonical"
+  cp --reflink=auto --sparse=always "$source" "$destination/$canonical.part"
+  verify "$destination/$canonical.part" "$expected_size" "$expected_sha" || {
+    printf 'Checksum or size verification failed for %s.\n' "$canonical" >&2
+    exit 1
+  }
+  mv -f "$destination/$canonical.part" "$destination/$canonical"
+}
+
+install_artifact model.gguf "$model_name" "$model_size" "$model_sha"
+install_artifact draft.gguf "$draft_name" "$draft_size" "$draft_sha"
+chown -R hyper-inference:hyper-inference "$destination" 2>/dev/null || true
+chmod 0750 "$destination"
+chmod 0640 "$destination"/*.gguf
+printf 'Hyper Qwen3.8 27B model and MTP draft provisioned and verified.\n'

@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Creating Hyper boot rollback snapshot...
+When = PreTransaction
+Exec = /usr/bin/hyper-system-snapshot --create pacman --keep 3
+AbortOnFail

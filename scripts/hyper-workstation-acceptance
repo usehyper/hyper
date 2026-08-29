@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+json_output=false
+evidence_root=${HYPER_ACCEPTANCE_EVIDENCE_DIR:-${XDG_STATE_HOME:-"$HOME/.local/state"}/hyper-shell/acceptance}
+sunshine_service=app-dev.lizardbyte.app.Sunshine.service
+while (($#)); do
+  case "$1" in
+    --json) json_output=true; shift ;;
+    --evidence-dir) evidence_root=${2:?missing evidence directory}; shift 2 ;;
+    --help)
+      printf 'Usage: hyper-workstation-acceptance [--json] [--evidence-dir PATH]\n'
+      exit 0
+      ;;
+    *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+evidence_dir=${evidence_root%/}/$timestamp
+mkdir -p "$evidence_dir" || exit 2
+results=$evidence_dir/results.tsv
+: >"$results"
+failures=0
+
+clean_detail() {
+  printf '%s' "$*" | tr '\t\r\n' '   '
+}
+
+record() {
+  local status=$1 id=$2 detail
+  shift 2
+  detail=$(clean_detail "$*")
+  printf '%s\t%s\t%s\n' "$status" "$id" "$detail" >>"$results"
+  [[ $status == PASS ]] || failures=$((failures + 1))
+  if ! $json_output; then
+    printf '%-4s  %-28s %s\n' "$status" "$id" "$detail"
+  fi
+}
+
+pass() { record PASS "$@"; }
+fail() { record FAIL "$@"; }
+
+command_check() {
+  command -v "$1" >/dev/null 2>&1 && pass "command.$1" "installed" || fail "command.$1" "missing"
+}
+
+json_escape() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//$'\n'/\\n}
+  value=${value//$'\r'/\\r}
+  value=${value//$'\t'/\\t}
+  printf '%s' "$value"
+}
+
+write_summary() {
+  local summary=$evidence_dir/summary.json first=true status id detail
+  {
+    printf '{"schema":1,"timestamp":"%s","hostname":"%s","failures":%d,"checks":[' \
+      "$timestamp" "$(json_escape "$(hostname)")" "$failures"
+    while IFS=$'\t' read -r status id detail; do
+      $first || printf ','
+      first=false
+      printf '{"status":"%s","id":"%s","detail":"%s"}' \
+        "$status" "$(json_escape "$id")" "$(json_escape "$detail")"
+    done <"$results"
+    printf '],"evidence_dir":"%s"}\n' "$(json_escape "$evidence_dir")"
+  } >"$summary"
+  if $json_output; then cat "$summary"; else printf '\nEvidence: %s\n' "$evidence_dir"; fi
+}
+
+trap write_summary EXIT
+
+printf 'Hyper RTX workstation acceptance\n\n' >&2
+
+for command in hyper-compositor hyper-shell nvidia-smi curl grim sunshine llama-server; do
+  command_check "$command"
+done
+
+if [[ ${XDG_SESSION_TYPE:-} == wayland && ${XDG_CURRENT_DESKTOP:-} == HyperShell &&
+      ${WAYLAND_DISPLAY:-} == wayland-hyper && -S ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/wayland-hyper ]]; then
+  pass session.hyper 'active direct Hyper Wayland session'
+else
+  fail session.hyper "type=${XDG_SESSION_TYPE:-unset} desktop=${XDG_CURRENT_DESKTOP:-unset} display=${WAYLAND_DISPLAY:-unset}"
+fi
+
+if pgrep -f '^/usr/bin/hyper-compositor([[:space:]]|$)' >"$evidence_dir/compositor.pid"; then
+  pass compositor.running "pid=$(head -1 "$evidence_dir/compositor.pid")"
+else
+  fail compositor.running 'no installed Hyper compositor process'
+fi
+if pgrep -x Hyprland >"$evidence_dir/hyprland.pid"; then
+  fail compositor.exclusive 'Hyprland is still running under the Hyper session'
+else
+  pass compositor.exclusive 'no Hyprland process'
+fi
+
+session_log=${XDG_STATE_HOME:-"$HOME/.local/state"}/hyper-shell/session.log
+if [[ -r $session_log ]]; then
+  cp "$session_log" "$evidence_dir/compositor.log"
+  grep -q 'backend/drm' "$session_log" && pass renderer.drm 'wlroots DRM backend observed' || fail renderer.drm 'DRM backend evidence missing'
+  grep -q 'Created GBM allocator with backend drm' "$session_log" && pass renderer.gbm 'DRM GBM allocator observed' || fail renderer.gbm 'GBM allocator evidence missing'
+  grep -Eq 'GL renderer: .*NVIDIA|Creating Vulkan renderer.*NVIDIA' "$session_log" && pass renderer.nvidia 'NVIDIA hardware renderer observed' || fail renderer.nvidia 'NVIDIA renderer evidence missing'
+  grep -q 'Modesetting with' "$session_log" && pass renderer.modeset 'physical output modeset observed' || fail renderer.modeset 'output modeset evidence missing'
+else
+  fail compositor.log "missing: $session_log"
+fi
+
+if nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader >"$evidence_dir/nvidia.csv" 2>"$evidence_dir/nvidia.err"; then
+  gpu=$(head -1 "$evidence_dir/nvidia.csv")
+  [[ $gpu == *'RTX 4090'* ]] && pass gpu.model "$gpu" || fail gpu.model "$gpu"
+else
+  fail gpu.visibility 'nvidia-smi failed'
+fi
+if [[ -r /sys/module/nvidia_drm/parameters/modeset ]] && grep -qi '^Y' /sys/module/nvidia_drm/parameters/modeset; then
+  pass gpu.drm_modeset 'enabled (kernel parameter)'
+elif grep -q '^nvidia_drm ' /proc/modules 2>/dev/null &&
+    [[ -r $session_log ]] && grep -q 'Modesetting with' "$session_log" &&
+    grep -Eq 'GL renderer: .*NVIDIA|Creating Vulkan renderer.*NVIDIA' "$session_log"; then
+  pass gpu.drm_modeset 'enabled (loaded NVIDIA DRM module and active hardware modeset)'
+else
+  fail gpu.drm_modeset 'disabled or unavailable'
+fi
+
+capture=$evidence_dir/hyper-capture.png
+if timeout 10 grim "$capture" >"$evidence_dir/grim.out" 2>"$evidence_dir/grim.err" && [[ -s $capture ]]; then
+  dimensions=$(file "$capture" | sed -n 's/.*PNG image data, \([^,]*\).*/\1/p')
+  pass capture.frame "${dimensions:-PNG captured}; sha256=$(sha256sum "$capture" | awk '{print $1}')"
+else
+  fail capture.frame 'Wayland screencopy failed'
+fi
+
+if systemctl --user is-active --quiet "$sunshine_service"; then
+  pass sunshine.service 'active'
+else
+  fail sunshine.service 'inactive'
+fi
+sunshine_unit=$(systemctl --user show "$sunshine_service" -p Id --value 2>/dev/null || true)
+sunshine_unit=${sunshine_unit:-$sunshine_service}
+journalctl --user -u "$sunshine_unit" --since '-10 minutes' --no-pager >"$evidence_dir/sunshine.log" 2>&1 || true
+if grep -Eqi 'zwlr_screencopy_manager|screencopy' "$evidence_dir/sunshine.log" &&
+    grep -Eqi 'zwp_linux_dmabuf|DMA-BUF' "$evidence_dir/sunshine.log"; then
+  pass sunshine.dmabuf 'DMA-BUF screencopy path observed'
+else
+  fail sunshine.dmabuf 'DMA-BUF screencopy evidence missing'
+fi
+if grep -Eqi 'Found .+ encoder: .+\[nvenc\]' "$evidence_dir/sunshine.log"; then
+  pass sunshine.nvenc 'NVIDIA encoder initialization observed'
+else
+  fail sunshine.nvenc 'NVENC initialization evidence missing'
+fi
+
+if systemctl is-active --quiet hyper-inference.service; then
+  pass inference.service 'active'
+else
+  fail inference.service 'inactive'
+fi
+if curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8080/health >"$evidence_dir/inference-health.json"; then
+  pass inference.health 'llama.cpp health endpoint ready'
+else
+  fail inference.health 'health endpoint unavailable'
+fi
+cat >"$evidence_dir/inference-request.json" <<'JSON'
+{"model":"hyper-qwen3.8-27b","messages":[{"role":"user","content":"Reply with exactly GPU_OK"}],"temperature":0,"max_tokens":8}
+JSON
+if curl --fail --silent --show-error --max-time 120 \
+    -H 'Content-Type: application/json' --data-binary @"$evidence_dir/inference-request.json" \
+    http://127.0.0.1:8080/v1/chat/completions >"$evidence_dir/inference-response.json" &&
+    grep -q 'GPU_OK' "$evidence_dir/inference-response.json"; then
+  pass inference.completion '27B model returned GPU_OK'
+else
+  fail inference.completion 'completion failed or returned unexpected output'
+fi
+if nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader >"$evidence_dir/nvidia-processes.csv" 2>/dev/null &&
+    grep -Eq 'llama|llama-server' "$evidence_dir/nvidia-processes.csv"; then
+  pass inference.cuda 'llama-server owns NVIDIA compute memory'
+else
+  fail inference.cuda 'llama-server NVIDIA allocation not observed'
+fi
+
+systemctl is-active --quiet sshd.service && pass recovery.ssh 'sshd active independently' || fail recovery.ssh 'sshd inactive'
+[[ -x /usr/bin/start-hyprland ]] && pass recovery.hyprland 'Hyprland fallback installed' || fail recovery.hyprland 'Hyprland fallback missing'
+[[ -x /usr/lib/hyper-shell/start-session ]] && pass recovery.launcher 'guarded session launcher installed' || fail recovery.launcher 'guarded launcher missing'
+[[ -x /usr/lib/hyper-shell/runtime-headless-test.sh ]] && pass recovery.runtime_test 'headless runtime test installed' || fail recovery.runtime_test 'headless runtime test missing'
+
+if [[ -r /usr/share/xdg-desktop-portal/hypershell-portals.conf ]]; then
+  pass desktop.portal_config 'HyperShell portal routing installed'
+else
+  fail desktop.portal_config 'HyperShell portal routing missing'
+fi
+busctl --user introspect org.freedesktop.portal.Desktop \
+  /org/freedesktop/portal/desktop >"$evidence_dir/portal-introspection.txt" 2>&1 || true
+systemctl --user is-active --quiet xdg-desktop-portal.service &&
+  pass desktop.portal 'desktop portal active' || fail desktop.portal 'desktop portal inactive'
+systemctl --user is-active --quiet xdg-desktop-portal-wlr.service &&
+  pass desktop.portal_wlr 'wlroots portal backend active' || fail desktop.portal_wlr 'wlroots portal backend inactive'
+systemctl --user is-active --quiet hyprpolkitagent.service &&
+  pass desktop.polkit_agent 'authentication agent active' || fail desktop.polkit_agent 'authentication agent inactive'
+systemctl is-active --quiet NetworkManager.service &&
+  pass desktop.network_manager 'NetworkManager active' || fail desktop.network_manager 'NetworkManager inactive'
+
+exit "$((failures > 0))"
